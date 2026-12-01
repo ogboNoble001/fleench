@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://android.com"><img src="https://img.shields.io/badge/Platform-Android%209.0%2B-blue?style=flat-square" alt="Platform" /></a>
   <a href="https://kotlinlang.org"><img src="https://img.shields.io/badge/Language-Kotlin-purple?style=flat-square" alt="Language" /></a>
-  <a href="https://github.com/nobl3Y/fleench"><img src="https://img.shields.io/badge/Build-Passing-brightgreen?style=flat-square" alt="Build" /></a>
+  <a href="https://github.com/ogboNoble001/fleench"><img src="https://img.shields.io/badge/Build-Passing-brightgreen?style=flat-square" alt="Build" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-slate?style=flat-square" alt="License" /></a>
 </p>
 
@@ -32,19 +32,21 @@ It places a tiny, subtle floating bubble resting quietly on the edge of your scr
 ## How It Works
 
 1. **Drag**: Pull the floating bubble resting on the edge of your screen toward any word or phrase.
-2. **Snap**: A precision crosshair snaps cleanly onto words. Drag across adjacent words to select an entire sentence across lines.
+2. **Snap**: Hold briefly (`300ms`) for the precision crosshair to lock onto a word, then drag in any direction—even across wrapped lines—to select a multi-word phrase or sentence. Near the right or bottom edges of your screen, the crosshair automatically flips direction so you can reach edge text comfortably.
 3. **Understand**: Lift your thumb. A clean explanation card slides up with definitions, pronunciation, and context-aware meaning.
-4. **Ask Anything**: Need more clarity? Type directly into the follow-up chat at the bottom of the card to ask the AI questions about what you just read.
+4. **Ask Anything**: Type directly into the follow-up chat at the bottom of the card. The cursor and keyboard stay ready after every reply so you can keep asking without re-tapping.
+5. **Tap Anytime**: Tap the floating bubble without dragging to reopen your latest session—or bring up a fresh Ask AI panel even if you haven't selected anything yet.
 
 ---
 
 ## Highlights
 
-- **True In-Context Understanding**: Fleench does not just spit out textbook definitions. It reads the surrounding conversation so it can tell you what a word actually means in that specific situation.
+- **True In-Context Understanding**: Fleench does not just spit out textbook definitions. It reads the surrounding text on screen so it can tell you what a word actually means in that specific situation.
 - **Slang and Culture Aware**: From standard vocabulary to fast-evolving internet terms, slang, portmanteaus, and acronyms, Fleench understands modern language and never refuses to explain.
-- **Multi-Line Selection**: Dragging smoothly selects sentences even when they wrap onto the next line.
-- **Jitter-Free Keyboard Chat**: Ask follow-up questions with a full on-screen keyboard that slides the card upward smoothly without blocking your view.
-- **Non-Intrusive Edge Resting**: When you are not using it, Fleench hugs the side bezel as a minimal edge tab so your screen stays completely clear. You can customize its resting side, vertical position, and peek width in settings.
+- **Edge-Aware Crosshair**: Keeps a comfortable North-West offset in the middle of the screen so your thumb never blocks the text, and smoothly flips East or South near the right and bottom bezels so edge words stay easy to reach.
+- **Seamless Session Memory**: Closing the panel via the floating bubble, `X`, Back button, or drag handle automatically saves your conversation so a single tap on the bubble brings you right back where you left off.
+- **Smart Sheet Physics & Jitter-Free Chat**: Velocity-aware drag handling distinguishes gentle resizing from intentional swipe-to-dismiss, while synchronized keyboard animations slide the card smoothly without focus loss.
+- **Non-Intrusive Edge Resting**: When idle, Fleench hugs the side bezel as a minimal edge tab (`35dp` default peek, adjustable from `14dp` to `54dp`). Customize its resting side, vertical position, size, opacity, and peek width in settings.
 - **Offline Typography**: Uses custom Outfit fonts bundled directly inside the APK for crisp readability without external font downloads.
 
 ---
@@ -68,10 +70,10 @@ Fleench relies on Android's native Accessibility Service framework for one reaso
 
 ### Installation
 
-1. Download the latest [**Fleench-v1.0.0.apk**](https://github.com/nobl3Y/fleench/releases/download/v1.0.0/Fleench-v1.0.0.apk) from the [Releases](https://github.com/nobl3Y/fleench/releases) section.
+1. Download the latest APK from the [Releases](https://github.com/ogboNoble001/fleench/releases) section.
 2. Open the APK on your Android device and install it.
 3. Open the **Fleench** app.
-4. Customize your bubble size, resting side, or peek width if desired.
+4. Customize your bubble size, resting side, opacity, or peek width if desired.
 5. Tap the toggle to enable the Fleench Accessibility Service.
    *(On Android 13+, if the system restricts the service, go to Settings &gt; Apps &gt; Fleench &gt; tap the three dots in the top-right &gt; choose "Allow restricted settings", then turn the service on).*
 
@@ -83,8 +85,11 @@ To compile the APK yourself using Android Studio or the command line:
 
 ```bash
 # Clone the repository
-git clone https://github.com/nobl3Y/fleench.git
+git clone https://github.com/ogboNoble001/fleench.git
 cd fleench/WordExplainer/WordExplainer
+
+# Copy and fill in your API keys
+cp secrets.properties.example secrets.properties
 
 # Build debug APK
 ./gradlew assembleDebug
@@ -98,11 +103,17 @@ The compiled APK will be located at:
 ## Technical Architecture
 
 - **Platform**: 100% Kotlin, targeting Android 14 (API 34) with backward compatibility to Android 9 (API 28).
-- **Universal Text Recognition Engine**: Bundled, on-device Google ML Kit Latin Text Recognition (100% offline and private) with automatic fallback to the Android AccessibilityNodeInfo tree for legacy platforms.
-- **Overlay Window**: Custom `TYPE_ACCESSIBILITY_OVERLAY` managed through `WindowManager` with zero third-party UI dependencies.
-- **Touch & Hit-Testing**: Y-weighted Euclidean distance snapped selection engine with reading-order node filtering.
-- **Layout Animation**: Hardware-accelerated `WindowInsetsAnimation.Callback` synchronized with the Android soft input method (IME) for smooth keyboard handling.
-- **AI Engine**: Tiered inference pipeline with sub-second response times and automated fallback.
+- **Universal Text Recognition Engine**: Bundled, on-device Google ML Kit Latin Text Recognition (100% offline and private) via `AccessibilityService.takeScreenshot` (API 30+) with `WindowMetrics` coordinate alignment, plus automatic fallback to the `AccessibilityNodeInfo` tree on older devices.
+- **Overlay Window**: Custom `TYPE_ACCESSIBILITY_OVERLAY` managed directly through `WindowManager` with zero third-party UI dependencies.
+- **Touch & Hit-Testing**: Y-weighted Euclidean distance word-snapping (`300ms` lock-on, backward dead-zone, and dynamic edge-flipping crosshair geometry) with reading-order block sorting.
+- **Sheet & Keyboard Physics**: `VelocityTracker`-backed resize vs. dismiss gesture handling paired with hardware-accelerated `WindowInsetsAnimation.Callback` synchronized to the soft input method (IME), ensuring smooth keyboard transitions and continuous `EditText` focus retention.
+- **AI Engine**: Low-latency inference pipeline with `reasoning_effort` tuning and automatic Google Gemini `generateContent` fallback.
+
+---
+
+## Contributing & Feedback
+
+Found a bug or have a UX suggestion? Open an issue or pull request on [GitHub](https://github.com/ogboNoble001/fleench/issues).
 
 ---
 
