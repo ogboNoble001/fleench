@@ -48,16 +48,11 @@ class ExplainService : AccessibilityService() {
     private var startWordIdx = -1
     private var lastSnappedIdx = -1
     private var selectionDirection = 0 // +1 = forward (L->R), -1 = backward (R->L), 0 = unset
-    private var blockMode = false
-    private var blockRect: RectF? = null
-    private var blockText = ""
 
     // Touch & Selection state
     private var downX = 0f; private var downY = 0f
     private var startLpX = 0; private var startLpY = 0
     private var isPositioningMode = false
-    private var lastTargetX = 0
-    private var lastTargetY = 0
     private var hoveredWord: Word? = null
     private var isFirstWordLocked = false
     // True once the finger moves past tap-slop so we know it was a drag not a tap
@@ -76,6 +71,7 @@ class ExplainService : AccessibilityService() {
         val chatHistory: MutableList<Pair<String,String>> // Ask AI conversation
     )
     private var lastSession: SessionSnapshot? = null
+    private var saveCurrentSession: (() -> Unit)? = null
 
     private val wordLockRun = Runnable {
         val w = hoveredWord ?: return@Runnable
@@ -93,17 +89,48 @@ class ExplainService : AccessibilityService() {
         }
     }
 
-    private val holdBlobRun = Runnable {
-        onHold()
-    }
-
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun dp(v: Float) = (v * resources.displayMetrics.density)
 
     private val circleSize get() = dp(prefs.circleSizeDp)
-    // Cross offset: positioned UP (North) AND LEFT (West) of the thumb circle
+    // Base cross offset: positioned UP (North) AND LEFT (West) of the thumb circle
     private val crossOffsetX get() = dp(52f)
     private val crossOffsetY get() = dp(68f)
+
+    /**
+     * Computes the crosshair center relative to the thumb circle.
+     * Default is North-West (-52dp, -68dp), which naturally reaches the left and top edges.
+     * Near the right edge, flips smoothly to East (+52dp) so right-edge words are reachable.
+     * Near the bottom edge, flips smoothly to South (+68dp) so bottom-edge words are reachable.
+     */
+    private fun computeCrossPosition(circleCX: Float, circleCY: Float): Pair<Float, Float> {
+        val screenW = resources.displayMetrics.widthPixels.toFloat()
+        val screenH = resources.displayMetrics.heightPixels.toFloat()
+
+        // Horizontal: default West (-crossOffsetX). Near right edge, flip smoothly to East (+crossOffsetX).
+        val rightFlipStart = screenW - dp(115f)
+        val rightFlipEnd = screenW - dp(36f)
+        val dx = if (circleCX > rightFlipStart) {
+            val t = ((circleCX - rightFlipStart) / (rightFlipEnd - rightFlipStart)).coerceIn(0f, 1f)
+            -crossOffsetX + t * (2f * crossOffsetX)
+        } else {
+            -crossOffsetX
+        }
+
+        // Vertical: default North (-crossOffsetY). Near bottom edge, flip smoothly to South (+crossOffsetY).
+        val bottomFlipStart = screenH - dp(150f)
+        val bottomFlipEnd = screenH - dp(55f)
+        val dy = if (circleCY > bottomFlipStart) {
+            val t = ((circleCY - bottomFlipStart) / (bottomFlipEnd - bottomFlipStart)).coerceIn(0f, 1f)
+            -crossOffsetY + t * (2f * crossOffsetY)
+        } else {
+            -crossOffsetY
+        }
+
+        val crossCX = (circleCX + dx).coerceIn(dp(6f), screenW - dp(6f))
+        val crossCY = (circleCY + dy).coerceIn(dp(6f), screenH - dp(6f))
+        return Pair(crossCX, crossCY)
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -295,21 +322,15 @@ class ExplainService : AccessibilityService() {
                 startLpX = circleLp.x; startLpY = circleLp.y
                 selWords = emptyList(); startWordIdx = -1; lastSnappedIdx = -1
                 lastSnapX = 0; lastSnapY = 0
-                blockMode = false; blockRect = null; blockText = ""
                 hoveredWord = null; isFirstWordLocked = false
                 clearHighlight()
                 ui.removeCallbacks(wordLockRun)
-                ui.removeCallbacks(holdBlobRun)
 
                 popupWasOpenOnDown = (popupCard != null || isClosingPopup)
                 if (popupWasOpenOnDown) { closePopup() }
 
                 if (!isPositioningMode) {
                     takeSnapshot(0)
-                    lastTargetX = (startLpX + circleSize / 2) - crossOffsetX.toInt()
-                    lastTargetY = (startLpY + circleSize / 2) - crossOffsetY.toInt()
-                    // 1.75s (1750ms) stationary hold for whole blob
-                    ui.postDelayed(holdBlobRun, 1750)
                 }
             }
 
@@ -329,48 +350,27 @@ class ExplainService : AccessibilityService() {
                     if (!isPositioningMode) {
                         val circleCX = (circleLp.x + circleSize / 2).toFloat()
                         val circleCY = (circleLp.y + circleSize / 2).toFloat()
-                        // Cross is shifted North-West: UP and to the LEFT of the thumb
-                        val crossCX = circleCX - crossOffsetX
-                        val crossCY = circleCY - crossOffsetY
+                        val (crossCX, crossCY) = computeCrossPosition(circleCX, circleCY)
                         val targetX = crossCX.toInt()
                         val targetY = crossCY.toInt()
 
                         highlight.setPositions(circleCX, circleCY, crossCX, crossCY)
 
-                        val moveDist = hypot((targetX - lastTargetX).toFloat(), (targetY - lastTargetY).toFloat())
-                        if (moveDist > dp(14f)) {
-                            lastTargetX = targetX
-                            lastTargetY = targetY
-                            ui.removeCallbacks(holdBlobRun)
-
-                            // Only restart blob hold timer when on 0 or 1 word
-                            if (selWords.size <= 1) {
-                                ui.postDelayed(holdBlobRun, 1750)
-                            }
-                            // If user was in block mode and drags significantly away, escape back to words
-                            if (blockMode && moveDist > dp(26f)) {
-                                blockMode = false
-                                blockRect = null
-                            }
-                        }
-
-                        if (!blockMode) {
-                            val s = snap
-                            if (s != null) {
-                                val currentWord = s.wordAt(targetX, targetY)
-                                if (!isFirstWordLocked) {
-                                    // 500ms dwell required over a single word before it locks in
-                                    if (currentWord !== hoveredWord) {
-                                        hoveredWord = currentWord
-                                        ui.removeCallbacks(wordLockRun)
-                                        if (currentWord != null) {
-                                            ui.postDelayed(wordLockRun, 500)
-                                        }
+                        val s = snap
+                        if (s != null) {
+                            val currentWord = s.wordAt(targetX, targetY)
+                            if (!isFirstWordLocked) {
+                                // 300ms dwell required over a single word before it locks in
+                                if (currentWord !== hoveredWord) {
+                                    hoveredWord = currentWord
+                                    ui.removeCallbacks(wordLockRun)
+                                    if (currentWord != null) {
+                                        ui.postDelayed(wordLockRun, 300)
                                     }
-                                } else {
-                                    // First word is locked! Dragging across adjacent words adds them smoothly
-                                    updateWordSelectionSnapped(targetX, targetY)
                                 }
+                            } else {
+                                // First word is locked! Dragging across adjacent words adds them smoothly
+                                updateWordSelectionSnapped(targetX, targetY)
                             }
                         }
                     }
@@ -379,7 +379,6 @@ class ExplainService : AccessibilityService() {
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 ui.removeCallbacks(wordLockRun)
-                ui.removeCallbacks(holdBlobRun)
                 circle.isDragging = false
 
                 if (isPositioningMode) {
@@ -395,16 +394,20 @@ class ExplainService : AccessibilityService() {
                 }
 
                 highlight.clearCross()
-                val hasSelection = selWords.isNotEmpty() || blockRect != null
+                val hasSelection = selWords.isNotEmpty()
                 clearHighlight()
 
                 if (popupWasOpenOnDown) {
                     // Tap was made to dismiss the popup; return circle to home and do NOT reopen
                     animateCircleToHome()
-                } else if (!hasDragged && !hasSelection && lastSession != null) {
-                    // Pure tap with no drag and no new selection while popup was CLOSED → restore last session
+                } else if (!hasDragged && !hasSelection) {
+                    // Pure tap with no drag and no new selection while popup was CLOSED
                     animateCircleToHome()
-                    showPopupFromSession(lastSession!!)
+                    if (lastSession != null) {
+                        showPopupFromSession(lastSession!!)
+                    } else {
+                        showEmptyPopup()
+                    }
                 } else if (hasSelection) {
                     animateCircleToHome()
                     showPopup()
@@ -417,16 +420,13 @@ class ExplainService : AccessibilityService() {
     }
 
     private fun clearSelectionAndHaptic() {
-        if (selWords.isNotEmpty() || blockRect != null) {
+        if (selWords.isNotEmpty()) {
             selWords = emptyList()
             startWordIdx = -1
             lastSnappedIdx = -1
             selectionDirection = 0
             isFirstWordLocked = false
             hoveredWord = null
-            blockMode = false
-            blockRect = null
-            blockText = ""
             clearHighlight()
             circle.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
@@ -591,83 +591,6 @@ class ExplainService : AccessibilityService() {
         highlight.invalidate()
     }
 
-    // ── Block / Paragraph Hold Selection ─────────────────────────────────────
-
-    private fun onHold() {
-        val s = snap ?: return
-        val circleCX = (circleLp.x + circleSize / 2).toFloat()
-        val circleCY = (circleLp.y + circleSize / 2).toFloat()
-        val targetX = (circleCX - crossOffsetX).toInt()
-        val targetY = (circleCY - crossOffsetY).toInt()
-
-        val word = s.wordAt(targetX, targetY) ?: run {
-            val bi = s.blockAt(targetX, targetY) ?: return
-            selectBlock(s, bi)
-            return
-        }
-
-        var node: AccessibilityNodeInfo? = findNodeForWord(word)
-        var blockNode: AccessibilityNodeInfo? = null
-        var steps = 0
-        while (node != null && steps < 8) {
-            val parent = node.parent
-            if (parent != null && (parent.isClickable || parent.isLongClickable)) {
-                blockNode = parent
-                break
-            }
-            node = parent
-            steps++
-        }
-
-        val bi = s.blockAt(targetX, targetY) ?: return
-        blockMode = true
-        selWords = s.blocks[bi].words
-        blockText = s.blocks[bi].text
-
-        val blockR = if (blockNode != null) {
-            val r = Rect()
-            blockNode.getBoundsInScreen(r)
-            RectF(r)
-        } else {
-            RectF(s.blocks[bi].rect)
-        }
-
-        blockRect = blockR
-        highlight.highlights = listOf(HighlightView.HighlightRect(blockR, isBlock = true))
-        highlight.invalidate()
-        circle.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-    }
-
-    private fun selectBlock(s: Snapshot, bi: Int) {
-        blockMode = true
-        selWords = s.blocks[bi].words
-        blockText = s.blocks[bi].text
-        val r = RectF(s.blocks[bi].rect)
-        blockRect = r
-        highlight.highlights = listOf(HighlightView.HighlightRect(r, isBlock = true))
-        highlight.invalidate()
-        circle.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-    }
-
-    private fun findNodeForWord(word: Word): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-        return findNodeContaining(root, word.rect)
-    }
-
-    private fun findNodeContaining(node: AccessibilityNodeInfo, rect: Rect): AccessibilityNodeInfo? {
-        val b = Rect()
-        node.getBoundsInScreen(b)
-        if (b.contains(rect)) {
-            for (i in 0 until node.childCount) {
-                val child = node.getChild(i) ?: continue
-                val found = findNodeContaining(child, rect)
-                if (found != null) return found
-            }
-            return node
-        }
-        return null
-    }
-
     private fun clearHighlight() {
         if (::highlight.isInitialized) {
             highlight.highlights = emptyList()
@@ -679,6 +602,7 @@ class ExplainService : AccessibilityService() {
         val card = popupCard ?: return
         if (isClosingPopup) return
         isClosingPopup = true
+        saveCurrentSession?.invoke()
 
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
         imm?.hideSoftInputFromWindow(card.windowToken, 0)
@@ -1000,6 +924,7 @@ class ExplainService : AccessibilityService() {
                 setOnClickListener { onClick() }
             }
 
+        val hasSelectionText = selectedText.isNotBlank()
         val copyBtn = iconBtn(R.drawable.ic_copy) {
             val toCopy = selectedText.trim()
             if (toCopy.isNotEmpty()) {
@@ -1008,18 +933,21 @@ class ExplainService : AccessibilityService() {
                 cm?.setPrimaryClip(clip)
                 Toast.makeText(this@ExplainService, "Copied \"$toCopy\"", Toast.LENGTH_SHORT).show()
             }
-        }
+        }.apply { if (!hasSelectionText) visibility = View.GONE }
         header.addView(copyBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6) })
 
         var currentDefText = prefillDef
         val speakBtn = iconBtn(R.drawable.ic_volume) {
             tts?.speak(selectedText, TextToSpeech.QUEUE_FLUSH, null, null)
-        }
+        }.apply { if (!hasSelectionText) visibility = View.GONE }
         header.addView(speakBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6) })
 
-        val closeBtn = iconBtn(R.drawable.ic_close) {
-            // Save session before closing so tap-to-restore works
+        // Always keep session saver up-to-date so closing via circle tap, Back, drag, or X saves lastSession
+        saveCurrentSession = {
             lastSession = SessionSnapshot(selectedText, contextBlock, surroundingContext, isSingle, currentDefText, chatHistory)
+        }
+
+        val closeBtn = iconBtn(R.drawable.ic_close) {
             closePopup()
         }
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6) })
@@ -1063,7 +991,7 @@ class ExplainService : AccessibilityService() {
         }
 
         // Dedicated shimmering Thinking indicator for initial definition/explanation
-        val initialThinkTv = if (prefillDef.isEmpty()) {
+        val initialThinkTv = if (prefillDef.isEmpty() && hasSelectionText) {
             TextView(this).apply {
                 text = "Thinking…"
                 textSize = 14.5f
@@ -1136,24 +1064,33 @@ class ExplainService : AccessibilityService() {
         // Show any pre-existing chat history (restore mode)
         for ((role, msg) in chatHistory) addChatBubble(role, msg)
 
-        // Scroll area
+        // Scroll area: block descendants from stealing focus from inputEt during layout passes
         val scroll = ScrollView(this).apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+            descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
             addView(bodyLL)
             isVerticalScrollBarEnabled = true
         }
         card.addView(scroll, LinearLayout.LayoutParams(-1, dp(200)).apply { bottomMargin = dp(8) })
 
-        // Automatically slide to bottom message blob when opening a card with chat history
+        // Automatically slide to bottom message blob when opening a card with chat history without stealing focus
         if (chatHistory.isNotEmpty()) {
             scroll.post {
-                scroll.fullScroll(View.FOCUS_DOWN)
+                scroll.smoothScrollTo(0, bodyLL.bottom)
             }
         }
 
-        // ── Handle drag physics ──────────────────────────────────────────────
+        // ── Handle drag physics with VelocityTracker ─────────────────────────
+        // Distinguishes resizing vs dismissing cleanly:
+        // - Dragging upward smoothly expands the sheet.
+        // - Dragging downward moves the sheet smoothly in a single continuous 1:1 motion.
+        // - A fast downward flick/fling (high velocity) or pulling past the dismiss threshold closes the modal.
+        // - A gentle release snaps the card cleanly to either base height or expanded height.
         var downTouchY = 0f
         var startScrollH = 0
         var isDraggingHandle = false
+        var velocityTracker: VelocityTracker? = null
 
         handleArea.setOnTouchListener { _, me ->
             if (isClosingPopup) return@setOnTouchListener false
@@ -1162,38 +1099,76 @@ class ExplainService : AccessibilityService() {
                     downTouchY = me.rawY
                     startScrollH = scroll.layoutParams.height
                     isDraggingHandle = true
+                    velocityTracker?.recycle()
+                    velocityTracker = VelocityTracker.obtain()
+                    velocityTracker?.addMovement(me)
                     card.animate().cancel()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (!isDraggingHandle) return@setOnTouchListener false
+                    velocityTracker?.addMovement(me)
                     val dy = me.rawY - downTouchY
-                    if (dy > 0f) {
-                        card.translationY = dy
-                        if (dy > dp(110f)) {
-                            isDraggingHandle = false
-                            lastSession = SessionSnapshot(selectedText, contextBlock, surroundingContext, isSingle, currentDefText, chatHistory)
-                            closePopup()
-                            return@setOnTouchListener true
-                        }
-                    } else {
+                    if (dy < 0f) {
+                        // Dragging upwards: expand height, keep translation anchored at 0
                         card.translationY = 0f
                         val newH = (startScrollH - dy.toInt()).coerceIn(dp(200), dp(460))
                         val lp = scroll.layoutParams
                         if (lp.height != newH) { lp.height = newH; scroll.layoutParams = lp }
+                    } else {
+                        // Dragging downwards: apply gentle damping (0.55f resistance) so small finger moves
+                        // feel grounded and do not cause the modal to dive or feel slippery
+                        val dampedDy = dy * 0.55f
+                        card.translationY = dampedDy
+                        if (dampedDy > dp(220f)) {
+                            // Deep, full intentional swipe down: dismiss
+                            isDraggingHandle = false
+                            velocityTracker?.recycle()
+                            velocityTracker = null
+                            lastSession = SessionSnapshot(selectedText, contextBlock, surroundingContext, isSingle, currentDefText, chatHistory)
+                            closePopup()
+                            return@setOnTouchListener true
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (isDraggingHandle) {
                         isDraggingHandle = false
-                        if (card.translationY > dp(50f)) {
+                        velocityTracker?.addMovement(me)
+                        velocityTracker?.computeCurrentVelocity(1000)
+                        val yVel = velocityTracker?.yVelocity ?: 0f
+                        velocityTracker?.recycle()
+                        velocityTracker = null
+
+                        val dy = me.rawY - downTouchY
+                        // Strict intentional criteria:
+                        // 1. High velocity downward fling (deliberate swipe-away, >= 1800 px/s)
+                        // 2. OR deep pull-down exceeding 160dp of physical translation
+                        val isFlingDown = yVel > 1800f && dy > dp(30f)
+                        val isDeepDragDown = card.translationY > dp(160f)
+
+                        if (isFlingDown || isDeepDragDown) {
+                            // User intentionally dismissed
                             lastSession = SessionSnapshot(selectedText, contextBlock, surroundingContext, isSingle, currentDefText, chatHistory)
                             closePopup()
-                        } else if (card.translationY > 0f) {
-                            card.animate().translationY(0f).setDuration(160)
-                                .setInterpolator(DecelerateInterpolator()).start()
+                        } else {
+                            // Gentle interaction / resize / release without dismiss commitment:
+                            // If card was expanded upwards, adjust height smoothly based on downward drag
+                            if (startScrollH > dp(200) && dy > dp(20f)) {
+                                val newH = (startScrollH - dy.toInt()).coerceIn(dp(200), dp(460))
+                                val lp = scroll.layoutParams
+                                if (lp.height != newH) { lp.height = newH; scroll.layoutParams = lp }
+                            }
+                            // Smoothly spring the card translation back to zero
+                            if (card.translationY > 0f) {
+                                card.animate().translationY(0f).setDuration(200)
+                                    .setInterpolator(DecelerateInterpolator()).start()
+                            }
                         }
+                    } else {
+                        velocityTracker?.recycle()
+                        velocityTracker = null
                     }
                     true
                 }
@@ -1296,13 +1271,20 @@ class ExplainService : AccessibilityService() {
                     bodyLL.removeView(thinkTv)
                     chatHistory.add("assistant" to reply)
                     addChatBubble("assistant", reply)
-                    scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
 
                     // Restore input to ready state.
                     inputEt.hint = "Ask anything about this\u2026"
                     inputEt.setHintTextColor(0x55FFFFFF.toInt())
                     sendBtn.isEnabled = true
                     sendBtn.imageTintList = android.content.res.ColorStateList.valueOf(0xFF94A3B8.toInt())
+
+                    // Scroll smoothly to bottom without stealing focus, and ensure inputEt keeps cursor
+                    scroll.post {
+                        scroll.smoothScrollTo(0, bodyLL.bottom)
+                        inputEt.requestFocus()
+                        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                        imm?.showSoftInput(inputEt, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                    }
                 }
             }.start()
         }
@@ -1312,6 +1294,10 @@ class ExplainService : AccessibilityService() {
             val q = inputEt.text.toString().trim()
             if (q.isNotEmpty()) {
                 inputEt.setText("")
+                // Immediately retain focus and keep the soft keyboard visible
+                inputEt.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                imm?.showSoftInput(inputEt, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
                 sendUserMessage(q)
             }
         }
@@ -1320,7 +1306,7 @@ class ExplainService : AccessibilityService() {
 
 
         // ── Fetch definition/explanation if not prefilled ────────────────────
-        if (prefillDef.isEmpty()) {
+        if (prefillDef.isEmpty() && hasSelectionText) {
             if (isSingle) {
                 Thread {
                     val def = try {
@@ -1367,7 +1353,7 @@ class ExplainService : AccessibilityService() {
             .setInterpolator(DecelerateInterpolator())
             .withEndAction {
                 if (chatHistory.isNotEmpty()) {
-                    scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                    scroll.post { scroll.smoothScrollTo(0, bodyLL.bottom) }
                 }
             }
             .start()
@@ -1375,16 +1361,11 @@ class ExplainService : AccessibilityService() {
 
     private fun showPopup() {
         val s = snap ?: return
-        val isSingle = selWords.size == 1 && !blockMode
+        val isSingle = selWords.size == 1
         val selectedText = selWords.joinToString(" ") { it.text }
-        val contextBlock = if (blockMode) blockText
-            else selWords.map { it.block }.distinct().joinToString("\n") { s.blocks[it].text }
+        val contextBlock = selWords.map { it.block }.distinct().joinToString("\n") { s.blocks[it].text }
 
-        val anchorBlockIdx = if (blockMode) {
-            val targetX = (circleLp.x + circleSize / 2) - crossOffsetX.toInt()
-            val targetY = (circleLp.y + circleSize / 2) - crossOffsetY.toInt()
-            s.blockAt(targetX, targetY) ?: 0
-        } else { selWords.firstOrNull()?.block ?: 0 }
+        val anchorBlockIdx = selWords.firstOrNull()?.block ?: 0
 
         val preceding = s.blocks.subList(maxOf(0, anchorBlockIdx - 4), anchorBlockIdx)
             .map { it.text.trim() }
@@ -1412,6 +1393,15 @@ class ExplainService : AccessibilityService() {
         }.trim()
 
         buildPopupCard(selectedText, contextBlock, surroundingContext, isSingle)
+    }
+
+    private fun showEmptyPopup() {
+        buildPopupCard(
+            selectedText       = "",
+            contextBlock       = "",
+            surroundingContext = "",
+            isSingle           = false
+        )
     }
 
     private fun showPopupFromSession(session: SessionSnapshot) {
