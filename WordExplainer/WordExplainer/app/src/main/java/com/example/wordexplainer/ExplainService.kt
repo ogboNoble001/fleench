@@ -96,39 +96,46 @@ class ExplainService : AccessibilityService() {
     // Base cross offset: positioned UP (North) AND LEFT (West) of the thumb circle
     private val crossOffsetX get() = dp(52f)
     private val crossOffsetY get() = dp(68f)
+    private var curCrossOffsetX = 0f
+    private var curCrossOffsetY = 0f
 
     /**
      * Computes the crosshair center relative to the thumb circle.
      * Default is North-West (-52dp, -68dp), which naturally reaches the left and top edges.
-     * Near the right edge, flips smoothly to East (+52dp) so right-edge words are reachable.
-     * Near the bottom edge, flips smoothly to South (+68dp) so bottom-edge words are reachable.
+     * Near the right edge, eases smoothly to East (+52dp) over a wide zone so right-edge words are reachable.
+     * Near the bottom edge, eases smoothly to South (+68dp) over a wide zone so bottom-edge words are reachable.
      */
     private fun computeCrossPosition(circleCX: Float, circleCY: Float): Pair<Float, Float> {
         val screenW = resources.displayMetrics.widthPixels.toFloat()
         val screenH = resources.displayMetrics.heightPixels.toFloat()
 
-        // Horizontal: default West (-crossOffsetX). Near right edge, flip smoothly to East (+crossOffsetX).
-        val rightFlipStart = screenW - dp(115f)
-        val rightFlipEnd = screenW - dp(36f)
-        val dx = if (circleCX > rightFlipStart) {
+        // Horizontal: default West (-crossOffsetX). Ease smoothly to East (+crossOffsetX) over a wide 145dp zone.
+        val rightFlipStart = screenW - dp(170f)
+        val rightFlipEnd = screenW - dp(25f)
+        val targetDx = if (circleCX > rightFlipStart) {
             val t = ((circleCX - rightFlipStart) / (rightFlipEnd - rightFlipStart)).coerceIn(0f, 1f)
-            -crossOffsetX + t * (2f * crossOffsetX)
+            val smooth = t * t * (3f - 2f * t)
+            -crossOffsetX + smooth * (2f * crossOffsetX)
         } else {
             -crossOffsetX
         }
 
-        // Vertical: default North (-crossOffsetY). Near bottom edge, flip smoothly to South (+crossOffsetY).
-        val bottomFlipStart = screenH - dp(150f)
-        val bottomFlipEnd = screenH - dp(55f)
-        val dy = if (circleCY > bottomFlipStart) {
+        // Vertical: default North (-crossOffsetY). Ease smoothly to South (+crossOffsetY) over a wide 180dp zone.
+        val bottomFlipStart = screenH - dp(220f)
+        val bottomFlipEnd = screenH - dp(40f)
+        val targetDy = if (circleCY > bottomFlipStart) {
             val t = ((circleCY - bottomFlipStart) / (bottomFlipEnd - bottomFlipStart)).coerceIn(0f, 1f)
-            -crossOffsetY + t * (2f * crossOffsetY)
+            val smooth = t * t * (3f - 2f * t)
+            -crossOffsetY + smooth * (2f * crossOffsetY)
         } else {
             -crossOffsetY
         }
 
-        val crossCX = (circleCX + dx).coerceIn(dp(6f), screenW - dp(6f))
-        val crossCY = (circleCY + dy).coerceIn(dp(6f), screenH - dp(6f))
+        curCrossOffsetX += (targetDx - curCrossOffsetX) * 0.22f
+        curCrossOffsetY += (targetDy - curCrossOffsetY) * 0.22f
+
+        val crossCX = (circleCX + curCrossOffsetX).coerceIn(dp(6f), screenW - dp(6f))
+        val crossCY = (circleCY + curCrossOffsetY).coerceIn(dp(6f), screenH - dp(6f))
         return Pair(crossCX, crossCY)
     }
 
@@ -323,6 +330,8 @@ class ExplainService : AccessibilityService() {
                 selWords = emptyList(); startWordIdx = -1; lastSnappedIdx = -1
                 lastSnapX = 0; lastSnapY = 0
                 hoveredWord = null; isFirstWordLocked = false
+                curCrossOffsetX = -crossOffsetX
+                curCrossOffsetY = -crossOffsetY
                 clearHighlight()
                 ui.removeCallbacks(wordLockRun)
 
@@ -360,12 +369,12 @@ class ExplainService : AccessibilityService() {
                         if (s != null) {
                             val currentWord = s.wordAt(targetX, targetY)
                             if (!isFirstWordLocked) {
-                                // 300ms dwell required over a single word before it locks in
+                                // 450ms dwell so passing over words never locks prematurely; deliberate pause locks cleanly
                                 if (currentWord !== hoveredWord) {
                                     hoveredWord = currentWord
                                     ui.removeCallbacks(wordLockRun)
                                     if (currentWord != null) {
-                                        ui.postDelayed(wordLockRun, 300)
+                                        ui.postDelayed(wordLockRun, 450)
                                     }
                                 }
                             } else {
