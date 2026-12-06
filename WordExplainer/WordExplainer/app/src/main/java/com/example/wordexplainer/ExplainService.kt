@@ -96,46 +96,39 @@ class ExplainService : AccessibilityService() {
     // Base cross offset: positioned UP (North) AND LEFT (West) of the thumb circle
     private val crossOffsetX get() = dp(52f)
     private val crossOffsetY get() = dp(68f)
-    private var curCrossOffsetX = 0f
-    private var curCrossOffsetY = 0f
 
     /**
-     * Computes the crosshair center relative to the thumb circle.
-     * Default is North-West (-52dp, -68dp), which naturally reaches the left and top edges.
-     * Near the right edge, eases smoothly to East (+52dp) over a wide zone so right-edge words are reachable.
-     * Near the bottom edge, eases smoothly to South (+68dp) over a wide zone so bottom-edge words are reachable.
+     * Computes the crosshair center relative to the thumb circle using smooth Edge C:D Gain
+     * (edge compression). Keeps the crosshair North-West (-52dp, -68dp) across the main screen
+     * and smoothly compresses the gap near the right/bottom bezels so edge words are reachable
+     * without ever flipping direction or crossing under the thumb.
      */
     private fun computeCrossPosition(circleCX: Float, circleCY: Float): Pair<Float, Float> {
         val screenW = resources.displayMetrics.widthPixels.toFloat()
         val screenH = resources.displayMetrics.heightPixels.toFloat()
 
-        // Horizontal: default West (-crossOffsetX). Ease smoothly to East (+crossOffsetX) over a wide 145dp zone.
-        val rightFlipStart = screenW - dp(170f)
-        val rightFlipEnd = screenW - dp(25f)
-        val targetDx = if (circleCX > rightFlipStart) {
-            val t = ((circleCX - rightFlipStart) / (rightFlipEnd - rightFlipStart)).coerceIn(0f, 1f)
+        val rightStart = screenW - dp(120f)
+        val rightEnd = screenW - dp(20f)
+        val dx = if (circleCX > rightStart) {
+            val t = ((circleCX - rightStart) / (rightEnd - rightStart)).coerceIn(0f, 1f)
             val smooth = t * t * (3f - 2f * t)
-            -crossOffsetX + smooth * (2f * crossOffsetX)
+            -crossOffsetX * (1f - smooth * 0.92f)
         } else {
             -crossOffsetX
         }
 
-        // Vertical: default North (-crossOffsetY). Ease smoothly to South (+crossOffsetY) over a wide 180dp zone.
-        val bottomFlipStart = screenH - dp(220f)
-        val bottomFlipEnd = screenH - dp(40f)
-        val targetDy = if (circleCY > bottomFlipStart) {
-            val t = ((circleCY - bottomFlipStart) / (bottomFlipEnd - bottomFlipStart)).coerceIn(0f, 1f)
+        val bottomStart = screenH - dp(150f)
+        val bottomEnd = screenH - dp(28f)
+        val dy = if (circleCY > bottomStart) {
+            val t = ((circleCY - bottomStart) / (bottomEnd - bottomStart)).coerceIn(0f, 1f)
             val smooth = t * t * (3f - 2f * t)
-            -crossOffsetY + smooth * (2f * crossOffsetY)
+            -crossOffsetY * (1f - smooth * 0.92f)
         } else {
             -crossOffsetY
         }
 
-        curCrossOffsetX += (targetDx - curCrossOffsetX) * 0.22f
-        curCrossOffsetY += (targetDy - curCrossOffsetY) * 0.22f
-
-        val crossCX = (circleCX + curCrossOffsetX).coerceIn(dp(6f), screenW - dp(6f))
-        val crossCY = (circleCY + curCrossOffsetY).coerceIn(dp(6f), screenH - dp(6f))
+        val crossCX = (circleCX + dx).coerceIn(dp(6f), screenW - dp(6f))
+        val crossCY = (circleCY + dy).coerceIn(dp(6f), screenH - dp(6f))
         return Pair(crossCX, crossCY)
     }
 
@@ -324,14 +317,13 @@ class ExplainService : AccessibilityService() {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 circle.isDragging = false
+                circle.isCancelZone = false
                 hasDragged = false
                 downX = e.rawX; downY = e.rawY
                 startLpX = circleLp.x; startLpY = circleLp.y
                 selWords = emptyList(); startWordIdx = -1; lastSnappedIdx = -1
                 lastSnapX = 0; lastSnapY = 0
                 hoveredWord = null; isFirstWordLocked = false
-                curCrossOffsetX = -crossOffsetX
-                curCrossOffsetY = -crossOffsetY
                 clearHighlight()
                 ui.removeCallbacks(wordLockRun)
 
@@ -365,21 +357,26 @@ class ExplainService : AccessibilityService() {
 
                         highlight.setPositions(circleCX, circleCY, crossCX, crossCY)
 
-                        val s = snap
-                        if (s != null) {
-                            val currentWord = s.wordAt(targetX, targetY)
-                            if (!isFirstWordLocked) {
-                                // 450ms dwell so passing over words never locks prematurely; deliberate pause locks cleanly
-                                if (currentWord !== hoveredWord) {
-                                    hoveredWord = currentWord
-                                    ui.removeCallbacks(wordLockRun)
-                                    if (currentWord != null) {
-                                        ui.postDelayed(wordLockRun, 450)
+                        val inCancel = selWords.isNotEmpty() && isInCancelZone(circleCX, circleCY)
+                        circle.isCancelZone = inCancel
+
+                        if (!inCancel) {
+                            val s = snap
+                            if (s != null) {
+                                val currentWord = s.wordAt(targetX, targetY)
+                                if (!isFirstWordLocked) {
+                                    // 480ms dwell so passing over words never locks prematurely; deliberate pause locks cleanly
+                                    if (currentWord !== hoveredWord) {
+                                        hoveredWord = currentWord
+                                        ui.removeCallbacks(wordLockRun)
+                                        if (currentWord != null) {
+                                            ui.postDelayed(wordLockRun, 480)
+                                        }
                                     }
+                                } else {
+                                    // First word is locked! Dragging across adjacent words adds them smoothly
+                                    updateWordSelectionSnapped(targetX, targetY)
                                 }
-                            } else {
-                                // First word is locked! Dragging across adjacent words adds them smoothly
-                                updateWordSelectionSnapped(targetX, targetY)
                             }
                         }
                     }
@@ -389,6 +386,15 @@ class ExplainService : AccessibilityService() {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 ui.removeCallbacks(wordLockRun)
                 circle.isDragging = false
+                val wasInCancelZone = circle.isCancelZone
+                circle.isCancelZone = false
+
+                if (wasInCancelZone) {
+                    highlight.clearCross()
+                    clearSelectionAndHaptic()
+                    animateCircleToHome()
+                    return
+                }
 
                 if (isPositioningMode) {
                     isPositioningMode = false
@@ -507,25 +513,28 @@ class ExplainService : AccessibilityService() {
     private var lastSnapX = 0
     private var lastSnapY = 0
 
+    private fun isInCancelZone(circleCX: Float, circleCY: Float): Boolean {
+        val screenW = resources.displayMetrics.widthPixels.toFloat()
+        val screenH = resources.displayMetrics.heightPixels.toFloat()
+        return circleCX >= screenW - dp(68f) && circleCY >= screenH - dp(80f)
+    }
+
     private fun updateWordSelectionSnapped(targetX: Int, targetY: Int) {
         val s = snap ?: return
         val word = s.wordAt(targetX, targetY)
 
-        // ── 1. Deselection on Empty Margin / Whitespace Escape ────────────────
+        // ── 1. Preserve Selection Across Line Breaks & Margins ───────────────
+        // When dragging from the end of one line to the start of the next line,
+        // the crosshair briefly passes over whitespace or side margins (word == null).
+        // Only clear selection if the user pulls far away into blank space (> 85dp).
         if (word == null) {
-            val screenW = resources.displayMetrics.widthPixels
-            // Page margin zones: within 24dp of left/right screen edge
-            val isInSideMargin = targetX < dp(24) || targetX > (screenW - dp(24))
-
-            // Distance to nearest text word rect
             val nearestDist = s.words.minOfOrNull { w ->
                 val dx = max(0, max(w.rect.left - targetX, targetX - w.rect.right))
                 val dy = max(0, max(w.rect.top - targetY, targetY - w.rect.bottom))
                 hypot(dx.toFloat(), dy.toFloat())
             } ?: Float.MAX_VALUE
 
-            // If steered into margin or > 12dp away from any word: drop selection!
-            if (isInSideMargin || nearestDist > dp(12f)) {
+            if (nearestDist > dp(85f)) {
                 clearSelectionAndHaptic()
             }
             return

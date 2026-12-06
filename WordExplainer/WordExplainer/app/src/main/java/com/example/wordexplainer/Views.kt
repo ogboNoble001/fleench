@@ -30,6 +30,14 @@ class CircleView(context: Context) : android.view.View(context) {
             invalidate()
         }
 
+    var isCancelZone = false
+        set(v) {
+            if (field == v) return
+            field = v
+            updatePaints()
+            invalidate()
+        }
+
     var alphaPercent: Int = 80
         set(v) {
             field = v.coerceIn(20, 100)
@@ -56,8 +64,9 @@ class CircleView(context: Context) : android.view.View(context) {
 
     fun updatePaints() {
         val alphaVal = (255 * (alphaPercent / 100f).coerceIn(0.2f, 1f)).toInt()
-        // Muted frosted slate grey: high contrast on pure AMOLED black, soft and translucent
-        bodyPaint.color = (alphaVal shl 24) or 0x2E384D
+        // Muted frosted slate grey normally; soft crimson red when armed in bottom-right cancel zone
+        val baseRgb = if (isCancelZone) 0xEF4444 else 0x2E384D
+        bodyPaint.color = (alphaVal shl 24) or baseRgb
     }
 
     override fun onDraw(canvas: Canvas) {

@@ -38,9 +38,9 @@ class Prefs(c: Context) {
         get() = p.getInt("circle_alpha", 80)
         set(v) = p.edit().putInt("circle_alpha", v.coerceIn(20, 100)).apply()
 
-    // Bubble edge peek in dp — protrusion visible from bezel edge (range 14–54, default 35)
+    // Bubble edge peek in dp — protrusion visible from bezel edge (range 14–72, default 35)
     var circlePeekDp: Int
         get() = p.getInt("circle_peek_dp", 35)
-        set(v) = p.edit().putInt("circle_peek_dp", v.coerceIn(14, 54)).apply()
+        set(v) = p.edit().putInt("circle_peek_dp", v.coerceIn(14, 72)).apply()
 }
 

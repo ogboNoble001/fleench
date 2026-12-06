@@ -332,7 +332,7 @@ class MainActivity : Activity() {
         accordionBody.addView(peekSub, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
         val peekSlider = SeekBar(this).apply {
-            max = 54 - 14 // Range: 14 to 54 dp
+            max = 72 - 14 // Range: 14 to 72 dp
             progress = prefs.circlePeekDp - 14
             progressTintList = sliderTrackTint
             thumbTintList = sliderThumbTint
