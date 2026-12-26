@@ -66,9 +66,9 @@ class MainActivity : Activity() {
         }
         val tagline = TextView(this).apply {
             text = "Screen Reading Companion"
-            textSize = 13.5f
+            textSize = 15.5f
             typeface = OutfitFonts.regular(this@MainActivity)
-            setTextColor(0xFF64748B.toInt())
+            setTextColor(0xFFCCCCCC.toInt())
         }
         titleCol.addView(appName)
         titleCol.addView(tagline)
@@ -79,9 +79,9 @@ class MainActivity : Activity() {
         fun addSectionHeader(title: String) {
             val tv = TextView(this).apply {
                 text = title
-                textSize = 11.5f
+                textSize = 13f
                 typeface = OutfitFonts.semibold(this@MainActivity)
-                setTextColor(0xFF718096.toInt())
+                setTextColor(0xFFB3B3B3.toInt())
                 letterSpacing = 0.08f
             }
             root.addView(tv, LinearLayout.LayoutParams(-1, -2).apply {
@@ -95,9 +95,9 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(18), dp(16), dp(18), dp(16))
                 background = GradientDrawable().apply {
-                    setColor(0xFF0C0D13.toInt())
+                    setColor(0xFF0A0A0A.toInt())
                     cornerRadius = dp(16).toFloat()
-                    setStroke(dp(1), 0xFF1C1F2B.toInt())
+                    setStroke(dp(1), 0xFF262626.toInt())
                 }
             }
         }
@@ -124,15 +124,15 @@ class MainActivity : Activity() {
         val statusText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         statusLabel = TextView(this).apply {
             text = "Service inactive"
-            textSize = 15f
+            textSize = 17f
             typeface = OutfitFonts.semibold(this@MainActivity)
             setTextColor(0xFFFFFFFF.toInt())
         }
         statusSub = TextView(this).apply {
             text = "Tap below to enable in Accessibility settings"
-            textSize = 12.5f
+            textSize = 14.5f
             typeface = OutfitFonts.regular(this@MainActivity)
-            setTextColor(0xFF64748B.toInt())
+            setTextColor(0xFFCCCCCC.toInt())
         }
         statusText.addView(statusLabel)
         statusText.addView(statusSub)
@@ -173,15 +173,15 @@ class MainActivity : Activity() {
         val headerTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val headerTitle = TextView(this).apply {
             text = "Bubble Customization"
-            textSize = 14.5f
+            textSize = 17f
             typeface = OutfitFonts.semibold(this@MainActivity)
             setTextColor(0xFFFFFFFF.toInt())
         }
         val headerSubtitle = TextView(this).apply {
             text = "Size, opacity, bezel peek & position"
-            textSize = 12f
+            textSize = 14f
             typeface = OutfitFonts.regular(this@MainActivity)
-            setTextColor(0xFF64748B.toInt())
+            setTextColor(0xFFCCCCCC.toInt())
         }
         headerTextCol.addView(headerTitle)
         headerTextCol.addView(headerSubtitle)
@@ -208,8 +208,8 @@ class MainActivity : Activity() {
             bottomMargin = dp(14)
         })
 
-        val sliderTrackTint = android.content.res.ColorStateList.valueOf(0xFF475569.toInt())
-        val sliderThumbTint = android.content.res.ColorStateList.valueOf(0xFF94A3B8.toInt())
+        val sliderTrackTint = android.content.res.ColorStateList.valueOf(0xFF666666.toInt())
+        val sliderThumbTint = android.content.res.ColorStateList.valueOf(0xFFFFFFFF.toInt())
 
         // 1. Diameter Slider
         val sizeLabelRow = LinearLayout(this).apply {
@@ -325,9 +325,9 @@ class MainActivity : Activity() {
 
         val peekSub = TextView(this).apply {
             text = "Protrusion width exposed from the screen edge"
-            textSize = 12f
+            textSize = 14f
             typeface = OutfitFonts.regular(this@MainActivity)
-            setTextColor(0xFF64748B.toInt())
+            setTextColor(0xFFCCCCCC.toInt())
         }
         accordionBody.addView(peekSub, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
@@ -350,6 +350,56 @@ class MainActivity : Activity() {
             })
         }
         accordionBody.addView(peekSlider, LinearLayout.LayoutParams(-1, -2))
+
+        // 3b. Word Lock-In Delay Section
+        val lockLabelRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val lockTitle = TextView(this).apply {
+            text = "Word Lock-In Delay"
+            textSize = 14f
+            typeface = OutfitFonts.medium(this@MainActivity)
+            setTextColor(0xFFCBD5E1.toInt())
+        }
+        lockLabelRow.addView(lockTitle, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val lockValueTv = TextView(this).apply {
+            text = "${prefs.wordLockMs} ms"
+            textSize = 14f
+            typeface = OutfitFonts.bold(this@MainActivity)
+            setTextColor(0xFFCBD5E1.toInt())
+        }
+        lockLabelRow.addView(lockValueTv)
+        accordionBody.addView(lockLabelRow, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(16)
+            bottomMargin = dp(4)
+        })
+
+        val lockSub = TextView(this).apply {
+            text = "How long to pause on a word before it locks"
+            textSize = 14f
+            typeface = OutfitFonts.regular(this@MainActivity)
+            setTextColor(0xFFCCCCCC.toInt())
+        }
+        accordionBody.addView(lockSub, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+        val lockSlider = SeekBar(this).apply {
+            max = (900 - 150) / 10 // Range: 150 to 900 ms in 10ms steps
+            progress = (prefs.wordLockMs - 150) / 10
+            progressTintList = sliderTrackTint
+            thumbTintList = sliderThumbTint
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val lockMs = 150 + p * 10
+                    prefs.wordLockMs = lockMs
+                    lockValueTv.text = "$lockMs ms"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        accordionBody.addView(lockSlider, LinearLayout.LayoutParams(-1, -2))
 
         // 4. Resting Position Section
         val posDesc = TextView(this).apply {

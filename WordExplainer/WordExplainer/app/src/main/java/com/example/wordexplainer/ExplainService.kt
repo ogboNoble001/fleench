@@ -100,31 +100,40 @@ class ExplainService : AccessibilityService() {
     /**
      * Computes the crosshair center relative to the thumb circle using smooth Edge C:D Gain
      * (edge compression). Keeps the crosshair North-West (-52dp, -68dp) across the main screen
-     * and smoothly compresses the gap near the right/bottom bezels so edge words are reachable
-     * without ever flipping direction or crossing under the thumb.
+     * and smoothly compresses the gap near the right/bottom bezels, while enforcing a strict
+     * minimum visible distance outside the circle so the crosshair is never hidden by the thumb.
      */
     private fun computeCrossPosition(circleCX: Float, circleCY: Float): Pair<Float, Float> {
         val screenW = resources.displayMetrics.widthPixels.toFloat()
         val screenH = resources.displayMetrics.heightPixels.toFloat()
 
-        val rightStart = screenW - dp(120f)
-        val rightEnd = screenW - dp(20f)
-        val dx = if (circleCX > rightStart) {
+        val rightStart = screenW - dp(130f)
+        val rightEnd = screenW - dp(24f)
+        var dx = if (circleCX > rightStart) {
             val t = ((circleCX - rightStart) / (rightEnd - rightStart)).coerceIn(0f, 1f)
             val smooth = t * t * (3f - 2f * t)
-            -crossOffsetX * (1f - smooth * 0.92f)
+            -crossOffsetX * (1f - smooth * 0.48f)
         } else {
             -crossOffsetX
         }
 
-        val bottomStart = screenH - dp(150f)
-        val bottomEnd = screenH - dp(28f)
-        val dy = if (circleCY > bottomStart) {
+        val bottomStart = screenH - dp(160f)
+        val bottomEnd = screenH - dp(32f)
+        var dy = if (circleCY > bottomStart) {
             val t = ((circleCY - bottomStart) / (bottomEnd - bottomStart)).coerceIn(0f, 1f)
             val smooth = t * t * (3f - 2f * t)
-            -crossOffsetY * (1f - smooth * 0.92f)
+            -crossOffsetY * (1f - smooth * 0.48f)
         } else {
             -crossOffsetY
+        }
+
+        // Enforce a hard minimum clearance outside the circle edge so the crosshair stays visible.
+        val minClearance = (circleSize / 2f) + dp(18f)
+        val dist = hypot(dx, dy)
+        if (dist > 0f && dist < minClearance) {
+            val scale = minClearance / dist
+            dx *= scale
+            dy *= scale
         }
 
         val crossCX = (circleCX + dx).coerceIn(dp(6f), screenW - dp(6f))
@@ -177,6 +186,9 @@ class ExplainService : AccessibilityService() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) tts?.language = Locale.US
         }
+
+        // Warm up ML Kit OCR immediately in background so first-time drag is fast
+        Thread { OcrEngine.warmUp() }.start()
 
         val filter = IntentFilter().apply {
             addAction("com.example.wordexplainer.UPDATE_POSITION")
@@ -370,7 +382,7 @@ class ExplainService : AccessibilityService() {
                                         hoveredWord = currentWord
                                         ui.removeCallbacks(wordLockRun)
                                         if (currentWord != null) {
-                                            ui.postDelayed(wordLockRun, 480)
+                                            ui.postDelayed(wordLockRun, prefs.wordLockMs.toLong())
                                         }
                                     }
                                 } else {
@@ -482,25 +494,59 @@ class ExplainService : AccessibilityService() {
         return try { rootInActiveWindow } catch (_: Throwable) { null }
     }
 
+    private fun updateSelectionFromCurrentCrosshair() {
+        if (!circle.isDragging || isPositioningMode) return
+        val s = snap ?: return
+        val circleCX = (circleLp.x + circleSize / 2).toFloat()
+        val circleCY = (circleLp.y + circleSize / 2).toFloat()
+        val (crossCX, crossCY) = computeCrossPosition(circleCX, circleCY)
+        val targetX = crossCX.toInt()
+        val targetY = crossCY.toInt()
+
+        val inCancel = selWords.isNotEmpty() && isInCancelZone(circleCX, circleCY)
+        circle.isCancelZone = inCancel
+        if (inCancel) return
+
+        val currentWord = s.wordAt(targetX, targetY)
+        if (!isFirstWordLocked) {
+            if (currentWord !== hoveredWord) {
+                hoveredWord = currentWord
+                ui.removeCallbacks(wordLockRun)
+                if (currentWord != null) {
+                    ui.postDelayed(wordLockRun, prefs.wordLockMs.toLong())
+                }
+            }
+        } else {
+            updateWordSelectionSnapped(targetX, targetY)
+        }
+    }
+
     private fun takeSnapshot(delayMs: Long) {
         snap = null
-        ui.postDelayed({
+        val runCapture = Runnable {
             Thread {
                 try {
                     // ── Primary path: pixel-accurate OCR via ML Kit (API 30+) ──────────
                     val ocrSnap = try { OcrEngine.buildSnapshot(this@ExplainService) } catch (_: Throwable) { null }
                     if (ocrSnap != null && ocrSnap.words.isNotEmpty()) {
-                        ui.post { snap = ocrSnap }
+                        ui.post {
+                            snap = ocrSnap
+                            updateSelectionFromCurrentCrosshair()
+                        }
                         return@Thread
                     }
 
                     // ── Fallback: Accessibility tree (API <30 or OCR failure) ──────────
                     val root = getActiveApplicationRoot() ?: return@Thread
                     val s = Snapshot.build(root, packageName)
-                    ui.post { snap = s }
+                    ui.post {
+                        snap = s
+                        updateSelectionFromCurrentCrosshair()
+                    }
                 } catch (_: Throwable) {}
             }.start()
-        }, delayMs)
+        }
+        if (delayMs <= 0L) runCapture.run() else ui.postDelayed(runCapture, delayMs)
     }
 
     // ── Word Selection ────────────────────────────────────────────────────────
@@ -778,10 +824,11 @@ class ExplainService : AccessibilityService() {
             }
         }.apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(16))
+            setPadding(dp(20), dp(12), dp(20), dp(18))
             background = GradientDrawable().apply {
-                setColor(0xFF07080B.toInt())
+                setColor(0xFF000000.toInt())
                 cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), 0xFF262626.toInt())
             }
             elevation = dp(24).toFloat()
         }
@@ -920,7 +967,7 @@ class ExplainService : AccessibilityService() {
                 text = ""
                 visibility = View.GONE
             }
-            textSize = 17.5f
+            textSize = 23f
             typeface = OutfitFonts.bold(this@ExplainService)
             setTextColor(0xFFFFFFFF.toInt())
             maxLines = 1
@@ -1012,9 +1059,9 @@ class ExplainService : AccessibilityService() {
         val initialThinkTv = if (prefillDef.isEmpty() && hasSelectionText) {
             TextView(this).apply {
                 text = "Thinking…"
-                textSize = 14.5f
+                textSize = 17f
                 typeface = OutfitFonts.regular(this@ExplainService)
-                setTextColor(0x66FFFFFF.toInt())
+                setTextColor(0xAAFFFFFF.toInt())
                 setPadding(0, dp(2), 0, dp(4))
             }
         } else null
@@ -1031,10 +1078,10 @@ class ExplainService : AccessibilityService() {
             } else {
                 visibility = View.GONE
             }
-            textSize = 14.5f
-            typeface = OutfitFonts.medium(this@ExplainService)
-            setTextColor(0xFF94A3B8.toInt())
-            setLineSpacing(dp(3.5f), 1.18f)
+            textSize = 18f
+            typeface = OutfitFonts.regular(this@ExplainService)
+            setTextColor(0xFFFFFFFF.toInt())
+            setLineSpacing(dp(4f), 1.22f)
             setTextIsSelectable(true)
         }
         bodyLL.addView(mainTv)
@@ -1047,23 +1094,23 @@ class ExplainService : AccessibilityService() {
             val bv = TextView(this).apply {
                 text = if (isUser) msg else highlightNouns(msg)
                 if (isUser) {
-                    // Sender's blob: compact rounded pill with subtle dark background
-                    textSize = 13.5f
-                    typeface = OutfitFonts.regular(this@ExplainService)
-                    setTextColor(0xFFE2E8F0.toInt())
-                    setLineSpacing(dp(2f), 1.1f)
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    // Sender's blob: high-contrast dark charcoal pill with crisp white text
+                    textSize = 16.5f
+                    typeface = OutfitFonts.medium(this@ExplainService)
+                    setTextColor(0xFFFFFFFF.toInt())
+                    setLineSpacing(dp(2.5f), 1.15f)
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
                     background = GradientDrawable().apply {
-                        setColor(0xFF1E293B.toInt())
-                        cornerRadius = dp(14f)
+                        setColor(0xFF1F1F1F.toInt())
+                        cornerRadius = dp(16f)
+                        setStroke(dp(1), 0xFF333333.toInt())
                     }
                 } else {
-                    // AI response: EXACT characteristics of the initial AI definition (mainTv)
-                    // No background/border, text color 0xFF94A3B8, size 14.5f, OutfitFonts.medium, line spacing dp(3.5f), 1.18f
-                    textSize = 14.5f
-                    typeface = OutfitFonts.medium(this@ExplainService)
-                    setTextColor(0xFF94A3B8.toInt())
-                    setLineSpacing(dp(3.5f), 1.18f)
+                    // AI response: large crisp white text on pure black background
+                    textSize = 18f
+                    typeface = OutfitFonts.regular(this@ExplainService)
+                    setTextColor(0xFFFFFFFF.toInt())
+                    setLineSpacing(dp(4f), 1.22f)
                     setPadding(0, dp(4), 0, dp(4))
                     background = null
                 }
@@ -1214,31 +1261,41 @@ class ExplainService : AccessibilityService() {
         askLabel.addView(sparkleIc, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
         val askLabelTv = TextView(this).apply {
             text = "Ask AI"
-            textSize = 12f
+            textSize = 14f
             typeface = OutfitFonts.medium(this@ExplainService)
-            setTextColor(0xFF94A3B8.toInt())
+            setTextColor(0xFFE5E5E5.toInt())
         }
         askLabel.addView(askLabelTv)
-        card.addView(askLabel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        card.addView(askLabel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
         // ── Input row embedded directly in the card ──────────────────────────
         val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity     = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(16), dp(8), dp(8), dp(8))
             background  = GradientDrawable().apply {
-                setColor(0x18FFFFFF.toInt())
-                cornerRadius = dp(20f)
+                setColor(0xFF141414.toInt())
+                cornerRadius = dp(28f)
+                setStroke(dp(1), 0xFF2E2E2E.toInt())
             }
         }
 
         val inputEt = EditText(this).apply {
             hint      = "Ask anything about this..."
-            setHintTextColor(0x55FFFFFF.toInt())
+            setHintTextColor(0x88FFFFFF.toInt())
             setTextColor(0xFFFFFFFF.toInt())
             typeface  = OutfitFonts.regular(this@ExplainService)
-            textSize  = 13.5f
+            textSize  = 17f
+            includeFontPadding = false
             background = null
+            setPadding(0, dp(6), dp(10), dp(6))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                textCursorDrawable = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(0xFFFFFFFF.toInt())
+                    setSize(dp(2), textSize.toInt())
+                }
+            }
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                         android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             maxLines  = 3
@@ -1247,10 +1304,17 @@ class ExplainService : AccessibilityService() {
 
         val sendBtn = ImageView(this).apply {
             setImageResource(R.drawable.ic_send)
-            imageTintList = android.content.res.ColorStateList.valueOf(0xFF94A3B8.toInt())
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            imageTintList = android.content.res.ColorStateList.valueOf(0xFF000000.toInt())
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFFFFFFFF.toInt())
+            }
+            isClickable = true
+            isFocusable = true
         }
-        inputRow.addView(sendBtn, LinearLayout.LayoutParams(dp(28), dp(28)))
+        inputRow.addView(sendBtn, LinearLayout.LayoutParams(dp(46), dp(46)))
 
         card.addView(inputRow, LinearLayout.LayoutParams(-1, -2))
 
@@ -1261,15 +1325,15 @@ class ExplainService : AccessibilityService() {
 
             // Show "Receiving answer…" hint, keep cursor blinking, lock send button.
             inputEt.hint = "Receiving answer\u2026"
-            inputEt.setHintTextColor(0x99FFFFFF.toInt())
+            inputEt.setHintTextColor(0xAAFFFFFF.toInt())
             sendBtn.isEnabled = false
-            sendBtn.imageTintList = android.content.res.ColorStateList.valueOf(0x33FFFFFF.toInt())
+            sendBtn.alpha = 0.35f
 
             val thinkTv = TextView(this).apply {
                 text = "Thinking\u2026"
-                textSize = 14.5f
+                textSize = 17f
                 typeface = OutfitFonts.regular(this@ExplainService)
-                setTextColor(0x66FFFFFF.toInt())
+                setTextColor(0xAAFFFFFF.toInt())
                 setPadding(0, dp(4), 0, dp(4))
             }
             val thinkLp = LinearLayout.LayoutParams(-1, -2).apply {
@@ -1292,9 +1356,9 @@ class ExplainService : AccessibilityService() {
 
                     // Restore input to ready state.
                     inputEt.hint = "Ask anything about this\u2026"
-                    inputEt.setHintTextColor(0x55FFFFFF.toInt())
+                    inputEt.setHintTextColor(0x88FFFFFF.toInt())
                     sendBtn.isEnabled = true
-                    sendBtn.imageTintList = android.content.res.ColorStateList.valueOf(0xFF94A3B8.toInt())
+                    sendBtn.alpha = 1f
 
                     // Scroll smoothly to bottom without stealing focus, and ensure inputEt keeps cursor
                     scroll.post {

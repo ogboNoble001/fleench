@@ -42,5 +42,10 @@ class Prefs(c: Context) {
     var circlePeekDp: Int
         get() = p.getInt("circle_peek_dp", 35)
         set(v) = p.edit().putInt("circle_peek_dp", v.coerceIn(14, 72)).apply()
+
+    // Word lock-in dwell time in ms (range 150–900, default 480)
+    var wordLockMs: Int
+        get() = p.getInt("word_lock_ms", 480)
+        set(v) = p.edit().putInt("word_lock_ms", v.coerceIn(150, 900)).apply()
 }
 

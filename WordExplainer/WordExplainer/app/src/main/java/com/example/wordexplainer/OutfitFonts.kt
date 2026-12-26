@@ -6,10 +6,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 object OutfitFonts {
     enum class Weight(val assetPath: String) {
-        REGULAR("fonts/Outfit-Regular.ttf"),
-        MEDIUM("fonts/Outfit-Medium.ttf"),
-        SEMIBOLD("fonts/Outfit-SemiBold.ttf"),
-        BOLD("fonts/Outfit-Bold.ttf")
+        REGULAR("fonts/GoogleSans-Regular.ttf"),
+        MEDIUM("fonts/GoogleSans-Medium.ttf"),
+        SEMIBOLD("fonts/GoogleSans-SemiBold.ttf"),
+        BOLD("fonts/GoogleSans-Bold.ttf")
     }
 
     private val cache = ConcurrentHashMap<Weight, Typeface>()

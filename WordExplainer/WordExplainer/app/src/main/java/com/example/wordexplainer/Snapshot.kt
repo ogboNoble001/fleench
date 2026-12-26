@@ -11,28 +11,28 @@ class Block(val text: String, val rect: Rect, val words: List<Word>)
 private class Raw(val text: String, val rect: Rect, val chars: Array<RectF?>?)
 
 /** A saved copy of the screen's text and where each word sits. Read once per drag. */
-class Snapshot(val blocks: List<Block>) {
+class Snapshot(val blocks: List<Block>, private val density: Float = 2.75f) {
     val words: List<Word> = blocks.flatMap { it.words }
 
     /**
      * Word at (x,y). Y-distance counts 2× so the crosshair snaps to the correct
      * LINE first, then finds the nearest word on that line.
-     * Snaps strictly when the crosshair is on or immediately adjacent to a word.
-     * Empty whitespace and margins return null so no phantom selection occurs.
+     * Density-aware tolerance ensures consistent accuracy on all screen resolutions.
      */
     fun wordAt(x: Int, y: Int): Word? {
         var best: Word? = null
         var bestD = Float.MAX_VALUE
         for (w in words) {
+            if (w.rect.contains(x, y)) return w
             val dx = max(max(w.rect.left - x, x - w.rect.right), 0)
             val dy = max(max(w.rect.top - y, y - w.rect.bottom), 0)
             // Y counts 2× — snaps to correct line before caring about X distance
             val d = hypot(dx.toFloat(), dy.toFloat() * 2f)
             if (d < bestD) { bestD = d; best = w }
         }
-        // Strict snap tolerance (~80f in Y-weighted metric ≈ 40px unweighted, ~14-16dp).
-        // If cursor is beyond this tolerance (whitespace, margins, blank space), return null.
-        if (bestD <= 80f) return best
+        // Density-aware snap tolerance (~20dp horizontal / ~10dp vertical).
+        val tol = 20f * density * 2f
+        if (bestD <= tol) return best
 
         return null
     }

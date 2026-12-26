@@ -30,6 +30,30 @@ object OcrEngine {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
 
+    @Volatile private var warmedUp = false
+
+    /**
+     * Pre-initializes ML Kit's native Latin recognizer on a background thread
+     * so the very first drag after enabling Fleench is fast instead of stalling.
+     */
+    fun warmUp() {
+        if (warmedUp) return
+        warmedUp = true
+        try {
+            val tiny = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            val image = InputImage.fromBitmap(tiny, 0)
+            val latch = CountDownLatch(1)
+            recognizer.process(image)
+                .addOnCompleteListener { latch.countDown() }
+            latch.await(4, TimeUnit.SECONDS)
+            tiny.recycle()
+            Log.d(TAG, "ML Kit OCR warmed up.")
+        } catch (t: Throwable) {
+            warmedUp = false
+            Log.w(TAG, "ML Kit OCR warm-up failed", t)
+        }
+    }
+
     fun buildSnapshot(service: AccessibilityService): Snapshot? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             Log.d(TAG, "Device SDK is below Android 11 (R). Screenshot API unavailable.")
@@ -171,7 +195,7 @@ object OcrEngine {
         }
 
         Log.d(TAG, "ML Kit produced ${blocks.size} geometrically sorted blocks with ${blocks.sumOf { it.words.size }} words.")
-        return if (blocks.isEmpty()) null else Snapshot(blocks)
+        return if (blocks.isEmpty()) null else Snapshot(blocks, density)
     }
 
     private fun Rect.scaled(sx: Float, sy: Float): Rect = Rect(
